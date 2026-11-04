@@ -1,0 +1,56 @@
+name: Build and release
+
+# Push a bare-version tag (e.g. `git tag 4.0.3 && git push origin 4.0.3`) to
+# build every arch's packages and publish a GitHub Release. Each arch runs as
+# its own job on a separate runner: the arm64/armhf legs are QEMU-emulated and
+# must NOT share a machine (concurrent emulated cargo builds wedge).
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64, armhf]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU (for emulated arm legs)
+        uses: docker/setup-qemu-action@v3
+
+      # dockerLeg() in scripts/lib.mjs does: docker build the arch image,
+      # then docker cp the bundle artifacts into out/ (+ deb dep fixup).
+      # amd64 emits deb+rpm+AppImage; arm legs emit deb only.
+      - name: Build ${{ matrix.arch }} packages
+        run: node scripts/build-${{ matrix.arch }}.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: out/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
