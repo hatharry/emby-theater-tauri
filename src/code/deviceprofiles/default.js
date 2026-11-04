@@ -147,9 +147,13 @@ define(
   ],
   TranscodingProfiles: [
     {
+      // VideoCodec includes hevc so an HEVC source that must be remuxed for
+      // other reasons (bitrate, burn-in subs, audio) can keep its video
+      // stream via copy instead of being downgraded to h264 - this engine
+      // software-decodes hevc in real time (see DirectPlayProfiles note).
       Container: "ts",
       Type: "Video",
-      VideoCodec: "h264",
+      VideoCodec: "h264,hevc",
       AudioCodec: "aac,mp3,ac3",
       Protocol: "hls",
       Context: "Streaming",
