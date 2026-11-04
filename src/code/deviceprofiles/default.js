@@ -27,8 +27,14 @@ define(
     //   seekable 0-6168, no errors). So the first video TranscodingProfile is
     //   HLS/ts, which gives reliable seeking (the progressive mkv/http path
     //   suffers the WebKitGTK index-less seek clamp on some MKVs).
-    // - AC3/E-AC3 direct-play only in Matroska (ffmpeg cannot mux them into
-    //   MP4); in MP4 they need the transcode path.
+    // - AC3/E-AC3: the old note here said they direct-play only in Matroska
+    //   because ffmpeg cannot MUX them into MP4 — but that is a constraint on
+    //   the server's transcode OUTPUT, not on demuxing. This engine DEMUXES
+    //   ac3/eac3 from mp4/mov/ts fine (qtdemux src pads are ANY; verified:
+    //   gst-discoverer reports "E-AC-3 (ATSC A/52B)" in mp4 and mov, and
+    //   playbin3 reaches PLAYING with 0 errors, decoding via ac3parse +
+    //   avdec_eac3/libav). So eac3 is listed for mp4,m4v / mov / ts and
+    //   HEVC+E-AC3 mp4s direct-play instead of transcoding to h264+aac.
     // - One entry per container: each lists the UNION of the video and audio
     //   codecs that passed for that container. HEVC and AV1 direct-play here
     //   (software decode) — unlike the Pi profile, which omits them so the
@@ -44,7 +50,7 @@ define(
       Container: "mp4,m4v",
       Type: "Video",
       VideoCodec: "h264,hevc,mpeg2video,mpeg4",
-      AudioCodec: "aac,ac3,alac,flac,mp3,dts"
+      AudioCodec: "aac,ac3,eac3,alac,flac,mp3,dts"
     },
     {
       Container: "mkv",
@@ -62,13 +68,13 @@ define(
       Container: "ts",
       Type: "Video",
       VideoCodec: "h264,hevc,mpeg2video",
-      AudioCodec: "aac,ac3,mp3,dts"
+      AudioCodec: "aac,ac3,eac3,mp3,dts"
     },
     {
       Container: "mov",
       Type: "Video",
       VideoCodec: "h264,hevc,mpeg4",
-      AudioCodec: "aac,alac,pcm_s16le,dts"
+      AudioCodec: "aac,eac3,alac,pcm_s16le,dts"
     },
     {
       Container: "flv",
