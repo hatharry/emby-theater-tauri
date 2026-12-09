@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     nodejs npm \
     desktop-file-utils rpm2cpio cpio xvfb squashfs-tools patchelf file \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-    gstreamer1.0-libav \
+    gstreamer1.0-gl gstreamer1.0-libav \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust via rustup (native x86_64 toolchain)
@@ -38,7 +38,10 @@ COPY . .
 # on first use (needs network at build time) and runs with
 # APPIMAGE_EXTRACT_AND_RUN=1 — hence squashfs-tools above. bundleMediaFramework
 # in tauri.conf.json pulls this image's GStreamer plugins into the AppImage so
-# playback works on hosts without gstreamer installed.
+# playback works on hosts without gstreamer installed. gstreamer1.0-gl is
+# required on top of plugins-good: since GStreamer 1.24 the OpenGL sinks
+# (libgstopengl.so: glimagesink/eglimagesink) moved there, and WebKitGTK logs
+# "unable to find the GL video sink dependencies" without them.
 RUN npm install && npm run build:native -- --bundles deb,rpm,appimage
 
 # Verify the .deb by installing it, and the .rpm by extracting its payload
