@@ -253,8 +253,8 @@ pub fn run() {
             let builder = WebviewWindowBuilder::new(
                 app,
                 "main",
-                // Local splash (ui/index.html, a copy of Emby's own loading
-                // screen) navigates to EMBY_URL via the emby_url command. The
+                // Local splash (ui/index.html, a circular progress ring)
+                // navigates to EMBY_URL via the emby_url command. The
                 // webview keeps painting the splash until the remote document
                 // commits, covering the initial network fetch; Emby's own
                 // splash then takes over. WebKit re-runs the injected
