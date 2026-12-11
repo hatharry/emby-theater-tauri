@@ -39,9 +39,29 @@ Grab the latest packages from the
 Install a package:
 
 ```sh
-sudo apt install ./emby-theater_4.*.deb     # Debian/Ubuntu/Raspberry Pi OS
-sudo dnf install ./emby-theater-4.*.rpm     # Fedora/RHEL/openSUSE
+# Debian / Ubuntu / Raspberry Pi OS
+sudo apt install ./emby-theater_4.*.deb
 ```
+
+```sh
+# Fedora / RHEL — enable RPM Fusion's full FFmpeg first (see note below),
+# then install:
+sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf swap ffmpeg-free ffmpeg --allowerasing
+sudo dnf install ./emby-theater-4.*.rpm
+```
+
+> **Why the extra step on Fedora/RHEL:** those distros satisfy the codec
+> dependencies with a patent-restricted `ffmpeg-free` build, which has no
+> software decoders for E-AC-3, HEVC — and on Fedora 45, not even H.264
+> (their VA-API plugins compile out H.264/HEVC hardware decode too; the
+> legacy `gstreamer1-vaapi` package is obsoleted and was built with the
+> same patent-shy codec table). RPM Fusion's `ffmpeg` registers
+> `avdec_h264`/`avdec_eac3`/`avdec_h265`, so no additional VA-API codec
+> plugin is needed. On RHEL/Alma, enable EPEL + CRB and RPM Fusion's
+> equivalent release packages first. The AppImage needs none of this: it
+> bundles its own full-patent FFmpeg and VA-API plugins regardless of what
+> the distro ships.
 
 Or run the AppImage directly:
 
@@ -63,8 +83,11 @@ alongside the bundle, and runs native Wayland in Wayland sessions (set
 - WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) — pulled in automatically by the
   packages
 - GStreamer plugins for media playback (`gstreamer1.0-plugins-{base,good,bad}`,
-  `gstreamer1.0-libav`, `gstreamer1.0-gl` for the OpenGL sinks) — declared as
-  package dependencies for the `.deb`/`.rpm`; the AppImage bundles its own set
+  `gstreamer1.0-libav`, `gstreamer1.0-gl` for the OpenGL sinks; the `.rpm`
+  declares the Fedora/RHEL names — `gstreamer1-plugins-*`, `gstreamer1-libav`)
+  — declared as package dependencies for the `.deb`/`.rpm`; the AppImage
+  bundles its own set. On Fedora/RHEL the distro's `ffmpeg-free` limits the
+  libav codecs (see the note above)
 - `cec-utils` for HDMI-CEC support (optional)
 
 ## Raspberry Pi notes
