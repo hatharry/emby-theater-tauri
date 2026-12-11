@@ -12,7 +12,7 @@
 #   docker run --rm embytheater-amd64            # smoke test (installs the deb)
 #   docker run --rm -v "$PWD/out:/out" embytheater-amd64 bash -c \
 #       'cp /app/src/target/release/bundle/{deb/*.deb,rpm/*.rpm,appimage/*.AppImage} /out/'
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     nodejs npm \
     desktop-file-utils rpm2cpio cpio xvfb squashfs-tools patchelf file \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-    gstreamer1.0-gl gstreamer1.0-libav \
+    gstreamer1.0-gl gstreamer1.0-libav gstreamer1.0-vaapi \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust via rustup (native x86_64 toolchain)
@@ -36,13 +36,39 @@ COPY . .
 # Build the release .deb, .rpm and .AppImage bundles (host arch is amd64
 # here). The AppImage is packaged by linuxdeploy, which the bundler downloads
 # on first use (needs network at build time) and runs with
-# APPIMAGE_EXTRACT_AND_RUN=1 — hence squashfs-tools above. bundleMediaFramework
-# in tauri.conf.json pulls this image's GStreamer plugins into the AppImage so
-# playback works on hosts without gstreamer installed. gstreamer1.0-gl is
+# APPIMAGE_EXTRACT_AND_RUN=1 — hence squashfs-tools above. gstreamer1.0-gl is
 # required on top of plugins-good: since GStreamer 1.24 the OpenGL sinks
 # (libgstopengl.so: glimagesink/eglimagesink) moved there, and WebKitGTK logs
 # "unable to find the GL video sink dependencies" without them.
+#
+# bundleMediaFramework makes linuxdeploy pull this image's GStreamer plugins
+# and shared libraries into the AppImage: the artifact stays self-contained
+# on any host and plays on its own stack, including bundled full-patent
+# FFmpeg (E-AC-3/HEVC decode on patent-restricted distros) and
+# gstreamer1.0-vaapi, which the modern (1.28-era) distro codec plugins left
+# out for patents. The bundled stack's hazards are fixed at runtime in the
+# app binary (platform.rs apply_appimage_workarounds), not by repacking:
+# an LD_PRELOAD of the host's libwayland-egl/-client (bundled Debian
+# copies shadowing Mesa's Wayland EGL platform caused the white screen on
+# Fedora 45) and libva/libva-drm (the bundled libva's Debian DRI search
+# dirs miss RPM distros, zeroing VA-API registration), and dropping
+# linuxdeploy's forced GDK_BACKEND=x11 on Wayland hosts (the XWayland
+# frame relay taxed weak CPUs below real time). Escape hatch:
+# EMBY_THEATER_FORCE_X11=1.
 RUN npm install && npm run build:native -- --bundles deb,rpm,appimage
+
+# Verify the AppImage really carries the self-contained media stack that
+# the bundle promise (and the runtime preload logic) depends on.
+RUN set -eux; \
+    cd src/target/release/bundle/appimage; \
+    APPIMAGE_EXTRACT_AND_RUN=1 ./emby-theater_*.AppImage --appimage-extract >/dev/null; \
+    test "$(find squashfs-root/usr -name 'libwebkit2gtk-4.1.so*' | wc -l)" -ge 1; \
+    test "$(find squashfs-root/usr -name 'libgstreamer-1.0.so*' | wc -l)" -ge 1; \
+    test "$(find squashfs-root/usr -path '*gstreamer-1.0/libgstopengl.so' | wc -l)" -ge 1; \
+    test "$(find squashfs-root/usr -path '*gstreamer-1.0/libgstlibav.so' | wc -l)" -ge 1; \
+    test "$(find squashfs-root/usr -path '*gstreamer-1.0/libgstvaapi.so' | wc -l)" -ge 1; \
+    test "$(ls squashfs-root/usr/lib/gstreamer-1.0 | wc -l)" -ge 200; \
+    rm -rf squashfs-root
 
 # Verify the .deb by installing it, and the .rpm by extracting its payload
 # (rpm2cpio) — an RPM distro isn't needed just to check the file list.

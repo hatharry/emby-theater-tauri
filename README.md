@@ -32,7 +32,7 @@ Grab the latest packages from the
 
 | Platform | Packages |
 |---|---|
-| x86_64 | `.deb`, `.rpm`, `.AppImage` (self-contained, bundles GStreamer) |
+| x86_64 | `.deb`, `.rpm`, `.AppImage` (self-contained: bundles GStreamer + full-patent FFmpeg) |
 | arm64 (Pi 4/5 64-bit, other aarch64) | `.deb` |
 | armhf (32-bit Raspberry Pi OS) | `.deb` |
 
@@ -50,13 +50,21 @@ chmod a+x emby-theater_4.*.AppImage
 ./emby-theater_4.*.AppImage
 ```
 
+The AppImage is self-contained: it bundles WebKitGTK, GStreamer, the
+VA-API/HEVC codec plugins modern distros leave out for patents, and a
+full-patent FFmpeg, so it plays everywhere without touching system
+libraries. At startup it LD_PRELOADs the host's Wayland EGL/client and
+libva libraries so Mesa and the distribution's GPU drivers keep working
+alongside the bundle, and runs native Wayland in Wayland sessions (set
+`EMBY_THEATER_FORCE_X11=1` to prefer the X11/XWayland path).
+
 ## Requirements
 
 - WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) — pulled in automatically by the
   packages
 - GStreamer plugins for media playback (`gstreamer1.0-plugins-{base,good,bad}`,
-  `gstreamer1.0-libav`) — declared as package dependencies; the AppImage
-  bundles its own set
+  `gstreamer1.0-libav`, `gstreamer1.0-gl` for the OpenGL sinks) — declared as
+  package dependencies for the `.deb`/`.rpm`; the AppImage bundles its own set
 - `cec-utils` for HDMI-CEC support (optional)
 
 ## Raspberry Pi notes

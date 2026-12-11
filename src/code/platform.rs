@@ -31,29 +31,158 @@ pub(crate) fn is_raspberry_pi() -> bool {
         .unwrap_or(false)
 }
 
-/// Running from an AppImage (AppRun exports APPDIR): the bundled glib is
-/// pinned to the build image's (Ubuntu 24.04, glib 2.80), but GIO still scans
-/// the HOST's module directory, where gvfs modules built against a newer glib
-/// fail with "undefined symbol: g_variant_builder_init_static" on distros
-/// like Ubuntu 26.04. Pointing GIO_MODULE_DIR at the AppDir's own modules
-/// (which linuxdeploy's gtk hook already populated) replaces the default
-/// search path, so host modules are never loaded. Must run before GTK
-/// initialization — GIO scans the module dirs while GTK loads its modules,
-/// which happens inside Builder::run, before the setup hook.
+/// Running from an AppImage (AppRun exports APPDIR): applies two host fixes.
+///
+/// 1) The bundled glib is pinned to the build image's (Ubuntu 24.04,
+///    glib 2.80), but GIO still scans the HOST's module directory, where
+///    gvfs modules built against a newer glib fail with "undefined symbol:
+///    g_variant_builder_init_static" on distros like Ubuntu 26.04. Pointing
+///    GIO_MODULE_DIR at the AppDir's own modules (which linuxdeploy's gtk
+///    hook already populated) replaces the default search path, so host
+///    modules are never loaded. Must run before GTK initialization — GIO
+///    scans the module dirs while GTK loads its modules, which happens
+///    inside Builder::run, before the setup hook.
+///
+/// 2) Preload host copies of bundle-shadowed libraries (see
+///    apply_bundle_preloads) and let go of linuxdeploy's forced X11
+///    backend on Wayland sessions (see apply_native_wayland_backend). All
+///    of this must happen before the webview spawns so every WebKit helper
+///    process inherits the environment.
 pub(crate) fn apply_appimage_workarounds() {
     let Some(appdir) = std::env::var_os("APPDIR") else {
         return;
     };
+    let appdir = std::path::PathBuf::from(&appdir);
     for arch in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
-        let modules = std::path::Path::new(&appdir)
-            .join("usr/lib")
-            .join(arch)
-            .join("gio/modules");
+        let modules = appdir.join("usr/lib").join(arch).join("gio/modules");
         if modules.is_dir() && std::env::var_os("GIO_MODULE_DIR").is_none() {
             std::env::set_var("GIO_MODULE_DIR", modules);
-            return;
+            break;
         }
     }
+    apply_bundle_preloads(&appdir);
+    apply_native_wayland_backend();
+}
+
+/// linuxdeploy's AppRun gtk hook unconditionally exports GDK_BACKEND=x11
+/// (the tauri#8541 bundled-gtk-era workaround). On this host that choice
+/// costs frame rate: video is relayed through XWayland and every scanout
+/// copy taxes weak CPUs — a Fedora 45 Celeron J3455 ran the same stream
+/// ~8% below real time under X11 (visibly choppy) and at full speed on the
+/// native Wayland backend. With the preload above making Wayland EGL work
+/// with the bundled libraries, the force is no longer needed: drop it
+/// whenever a compositor is registered, so GTK picks Wayland. Set
+/// EMBY_THEATER_FORCE_X11=1 to keep the X11 path on misbehaving
+/// compositors (no WAYLAND_DISPLAY means plain X11 anyway, nothing to do).
+fn apply_native_wayland_backend() {
+    if should_drop_x11_force(
+        std::env::var_os("EMBY_THEATER_FORCE_X11").is_some(),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var("GDK_BACKEND").ok().as_deref(),
+    ) {
+        std::env::remove_var("GDK_BACKEND");
+    }
+}
+
+fn should_drop_x11_force(
+    force_x11: bool,
+    wayland_display: bool,
+    gdk_backend: Option<&str>,
+) -> bool {
+    !force_x11 && wayland_display && gdk_backend == Some("x11")
+}
+
+/// Libraries that exist both in the bundle and on the host and must be
+/// forced to the host copy, group by group (a group applies only when the
+/// bundle ships it and the host resolves all of it; a user-set
+/// LD_PRELOAD always wins — we do not second-guess it):
+///
+/// - `libwayland-egl` / `libwayland-client`: Mesa GL drivers on the host
+///   dlopen/link these to register their Wayland EGL platform. The AppImage
+///   bundles Ubuntu-build copies (pulled in as libwebkit2gtk dependencies
+///   by linuxdeploy), and on hosts whose Mesa was built against a newer
+///   libwayland (verified Fedora 45) the mixed load leaves glvnd with NO
+///   usable EGL display, so WebKit's WebProcess aborts with "Could not
+///   create default EGL display: EGL_BAD_PARAMETER" and the page renders
+///   white (WebKit respawns it a few times, then gives up). Preloading the
+///   host copies makes the bundled webview and host Mesa share one
+///   libwayland — exactly the combination the distro's own browser runs.
+///
+/// - `libva` / `libva-drm`: the bundled VA-API runtime searches Debian DRI
+///   driver directories (`/usr/lib/x86_64-linux-gnu/dri`) that do not exist
+///   on RPM distros, so the bundled vaapi/va plugins open no driver and
+///   register (or decode) nothing — playback silently drops to software.
+///   Preloading the host libva restores the distro driver lookup.
+fn apply_bundle_preloads(appdir: &std::path::Path) {
+    const GROUPS: [&[&str]; 2] = [
+        &["libwayland-egl.so.1", "libwayland-client.so.0"],
+        &["libva.so.2", "libva-drm.so.2"],
+    ];
+    if std::env::var_os("LD_PRELOAD").is_some() {
+        return;
+    }
+    let mut preload = Vec::new();
+    for group in GROUPS {
+        if !group
+            .iter()
+            .any(|l| appdir.join("usr/lib").join(l).is_file())
+        {
+            continue; // bundle does not ship this group: nothing to shadow
+        }
+        let paths: Vec<String> = group.iter().filter_map(|l| resolve_host_library(l)).collect();
+        if paths.len() == group.len() {
+            preload.extend(paths); // host has them all: favour them
+        }
+    }
+    if !preload.is_empty() {
+        std::env::set_var("LD_PRELOAD", preload.join(":"));
+    }
+}
+
+/// Locate a library in the host's default loader paths (NOT the AppImage's
+/// LD_LIBRARY_PATH): glibc's cache via `ldconfig -p`, then the usual system
+/// directories.
+fn resolve_host_library(lib: &str) -> Option<String> {
+    if let Some(path) = ldconfig_lookup(lib) {
+        return Some(path);
+    }
+    let candidates = [
+        "/usr/lib64",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib/arm-linux-gnueabihf",
+        "/usr/lib",
+    ];
+    candidates
+        .iter()
+        .map(|d| format!("{d}/{lib}"))
+        .find(|p| std::path::Path::new(p).is_file())
+}
+
+/// Parse `ldconfig -p` for `<lib> (libc6[,...]) => /abs/path` lines and
+/// return the first path that exists. Never trust the cache blindly.
+fn ldconfig_lookup(lib: &str) -> Option<String> {
+    let out = std::process::Command::new("ldconfig")
+        .arg("-p")
+        .output()
+        .or_else(|_| std::process::Command::new("/sbin/ldconfig").arg("-p").output())
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim_start();
+        let Some(rest) = line.strip_prefix(lib).filter(|r| r.starts_with(' ')) else {
+            continue;
+        };
+        if let Some((_, path)) = rest.split_once("=>") {
+            let path = path.trim();
+            if std::path::Path::new(path).is_file() {
+                return Some(path.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// WebKitGTK + NVIDIA: the first accelerated-compositing trigger on a page
@@ -124,4 +253,21 @@ pub(crate) fn set_webview_cursor(webview: &webkit2gtk::WebView, visible: bool) {
         Some(gtk::gdk::Cursor::from_pixbuf(&display, &pixbuf, 0, 0))
     });
     win.set_cursor(blank.as_ref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x11_force_dropped_only_on_wayland_sessions() {
+        assert!(should_drop_x11_force(false, true, Some("x11")));
+        // Escape hatch wins over autodetection.
+        assert!(!should_drop_x11_force(true, true, Some("x11")));
+        // Plain X11 desktops: leave the (harmless) force alone.
+        assert!(!should_drop_x11_force(false, false, Some("x11")));
+        // Nothing forced, or a non-x11 force: never strip or invent.
+        assert!(!should_drop_x11_force(false, true, None));
+        assert!(!should_drop_x11_force(false, true, Some("broadway")));
+    }
 }
