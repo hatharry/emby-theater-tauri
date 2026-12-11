@@ -101,9 +101,10 @@ pub(crate) fn response_for(path: &str) -> (&'static [u8], &'static str) {
         "/cec/cec.js" => (CEC_PAGE_JS.as_bytes(), "application/javascript"),
         "/cec/cec.html" => (CEC_PAGE_HTML.as_bytes(), "text/html"),
         "/deviceprofiles/pi.js" => (PI_DEVICE_PROFILE_JS.as_bytes(), "application/javascript"),
-        "/deviceprofiles/default.js" => {
-            (DEFAULT_DEVICE_PROFILE_JS.as_bytes(), "application/javascript")
-        }
+        "/deviceprofiles/default.js" => (
+            DEFAULT_DEVICE_PROFILE_JS.as_bytes(),
+            "application/javascript",
+        ),
         _ => (SERVER_DISCOVERY_JS.as_bytes(), "application/javascript"),
     }
 }
@@ -113,12 +114,7 @@ pub(crate) fn response_for(path: &str) -> (&'static [u8], &'static str) {
 /// starts the app itself with that info. On the Pi it also registers the
 /// static device-profile plugin (see PI_DEVICE_PROFILE_JS) through the same
 /// plugin mechanism the official Theater apps use.
-pub(crate) fn startup_script(
-    version: &str,
-    did: &str,
-    device_name: &str,
-    is_pi: bool,
-) -> String {
+pub(crate) fn startup_script(version: &str, did: &str, device_name: &str, is_pi: bool) -> String {
     include_str!("./startup.js")
         .replace("{version}", version)
         .replace("{did}", did)
@@ -131,8 +127,5 @@ pub(crate) fn startup_script(
                 ", \"embyhost://host/deviceprofiles/default.js\""
             },
         )
-        .replace(
-            "{seekfix_plugin}",
-            ", \"embyhost://host/seekfix.js\"",
-        )
+        .replace("{seekfix_plugin}", ", \"embyhost://host/seekfix.js\"")
 }

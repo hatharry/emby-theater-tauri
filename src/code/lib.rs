@@ -18,8 +18,8 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use assets::response_for;
 use platform::{
-    apply_appimage_workarounds, apply_webkit_nvidia_workarounds, has_nvidia_gpu,
-    is_raspberry_pi,
+    apply_appimage_workarounds, apply_gst_text_fix, apply_webkit_nvidia_workarounds,
+    has_nvidia_gpu, is_raspberry_pi,
 };
 
 /// Emby Theater TV web client with autostart disabled; startup parameters are
@@ -45,11 +45,7 @@ async fn discover_servers() -> Vec<serde_json::Value> {
 }
 
 #[tauri::command]
-async fn wake_on_lan(
-    mac_address: String,
-    address: Option<String>,
-    port: Option<u16>,
-) -> bool {
+async fn wake_on_lan(mac_address: String, address: Option<String>, port: Option<u16>) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         discovery::wake_on_lan_sync(&mac_address, address, port)
     })
@@ -170,9 +166,7 @@ fn set_layout_mode(app: tauri::AppHandle, mode: String) {
         {
             platform::tv_mode().store(fullscreen, std::sync::atomic::Ordering::Relaxed);
             let visible = !fullscreen;
-            let _ = w.with_webview(move |wv| {
-                platform::set_webview_cursor(&wv.inner(), visible)
-            });
+            let _ = w.with_webview(move |wv| platform::set_webview_cursor(&wv.inner(), visible));
         }
     }
 }
@@ -245,6 +239,12 @@ pub fn run() {
             }
             if fullscreen && has_nvidia_gpu() {
                 apply_webkit_nvidia_workarounds();
+            }
+            // Embedded-subtitle preroll stall fix (see platform.rs). Like the
+            // workarounds above, must be in the environment before the webview
+            // (and so the WebKit web process) spawns.
+            if let Ok(dir) = app.path().resource_dir() {
+                apply_gst_text_fix(&dir);
             }
 
             let start_info =
@@ -358,7 +358,8 @@ mod tests {
         // Unicast to loopback so we can capture the frame deterministically.
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = rx.local_addr().unwrap().port();
-        rx.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
 
         assert!(crate::discovery::wake_on_lan_sync(
             "AA:BB:CC:DD:EE:FF",

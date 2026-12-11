@@ -49,8 +49,9 @@ pub(crate) fn discover_servers_sync() -> Vec<serde_json::Value> {
                     }
                 }
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-            || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(_) => break,
         }
     }
@@ -110,7 +111,10 @@ pub(crate) fn wake_on_lan_sync(mac: &str, address: Option<String>, port: Option<
     let _ = sock.set_broadcast(true);
 
     let mut sent = false;
-    if sock.send_to(&packet, format!("255.255.255.255:{port}")).is_ok() {
+    if sock
+        .send_to(&packet, format!("255.255.255.255:{port}"))
+        .is_ok()
+    {
         sent = true;
     }
     if let Ok(addrs) = local_subnet_broadcasts() {

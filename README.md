@@ -90,6 +90,13 @@ alongside the bundle, and runs native Wayland in Wayland sessions (set
   libav codecs (see the note above)
 - `cec-utils` for HDMI-CEC support (optional)
 
+Some direct-play files with an embedded text subtitle whose first cue is far
+into the video (signs-only tracks, long cold opens) used to spin forever:
+WebKitGTK only links its WebVTT encoder when the first subtitle buffer
+arrives, so the text sink never prerolls. The app ships a small GStreamer
+tracer (`webkittextfix`) that performs that link at CAPS time instead; set
+`EMBY_THEATER_NO_TEXTFIX=1` to disable it.
+
 ## Raspberry Pi notes
 
 Tested on a Pi 4 running Raspberry Pi OS (bookworm/trixie, labwc or GNOME).
@@ -100,7 +107,10 @@ parsers.
 ## Building from source
 
 Prerequisites: Docker (with `binfmt` QEMU emulation for the ARM legs),
-Node.js, and an x86_64 Linux host.
+Node.js, and an x86_64 Linux host. `npm run dev` additionally needs the host
+packages the Docker legs install (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`,
+`libgstreamer1.0-dev` — the last one builds the bundled subtitle-preroll
+tracer).
 
 ```sh
 npm install

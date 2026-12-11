@@ -17,6 +17,9 @@
     "active": true,
     "targets": "deb",
     "category": "Video",
+    "resources": {
+      "gst/build/libgstwebkittextfix.so": "gstreamer/libgstwebkittextfix.so"
+    },
     "shortDescription": "Emby Theater web client",
     "longDescription": "A native WebKitGTK webview wrapper for the Emby Theater TV client at https://tv.emby.media.",
     "icon": [

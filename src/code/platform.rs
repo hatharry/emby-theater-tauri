@@ -31,6 +31,45 @@ pub(crate) fn is_raspberry_pi() -> bool {
         .unwrap_or(false)
 }
 
+/// WebKitGTK never prerolls a direct-play file whose embedded text subtitle
+/// track has its first cue beyond the demuxer's read-ahead window: its
+/// WebKitTextCombiner links the WebVTT encoder only when the first subtitle
+/// *buffer* arrives, so the GAP events that would preroll the text sink are
+/// dropped and the <video> spins forever (any codec; common with signs-only
+/// tracks and long cold opens). The bundled `webkittextfix` GStreamer tracer
+/// (gst/webkittextfix.c) performs that link on the pad's CAPS event instead.
+/// Loading it only needs the plugin dir + GST_TRACERS in the web process's
+/// environment, so this must run before the webview spawns. Respects
+/// EMBY_THEATER_NO_TEXTFIX=1 as an opt-out.
+pub(crate) fn apply_gst_text_fix(resource_dir: &std::path::Path) {
+    if std::env::var_os("EMBY_THEATER_NO_TEXTFIX").is_some() {
+        return;
+    }
+    let plugin_dir = resource_dir.join("gstreamer");
+    if !plugin_dir.join("libgstwebkittextfix.so").is_file() {
+        return;
+    }
+    // GStreamer reads GST_PLUGIN_PATH_1_0 *instead of* (not in addition to)
+    // GST_PLUGIN_PATH when it is present, and the AppImage's linuxdeploy AppRun
+    // always sets the _1_0 form — so prepend to whichever spellings exist to be
+    // sure the scan happens anywhere our child web process looks.
+    for var in ["GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH"] {
+        let mut paths = vec![plugin_dir.as_os_str().to_os_string()];
+        if let Some(existing) = std::env::var_os(var) {
+            paths.extend(std::env::split_paths(&existing).map(|p| p.into_os_string()));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            std::env::set_var(var, joined);
+        }
+    }
+    let tracers = match std::env::var("GST_TRACERS") {
+        Ok(existing) if existing.split(';').any(|t| t.starts_with("webkittextfix")) => existing,
+        Ok(existing) if !existing.is_empty() => format!("{existing};webkittextfix"),
+        _ => "webkittextfix".to_string(),
+    };
+    std::env::set_var("GST_TRACERS", tracers);
+}
+
 /// Running from an AppImage (AppRun exports APPDIR): applies two host fixes.
 ///
 /// 1) The bundled glib is pinned to the build image's (Ubuntu 24.04,
@@ -129,7 +168,10 @@ fn apply_bundle_preloads(appdir: &std::path::Path) {
         {
             continue; // bundle does not ship this group: nothing to shadow
         }
-        let paths: Vec<String> = group.iter().filter_map(|l| resolve_host_library(l)).collect();
+        let paths: Vec<String> = group
+            .iter()
+            .filter_map(|l| resolve_host_library(l))
+            .collect();
         if paths.len() == group.len() {
             preload.extend(paths); // host has them all: favour them
         }
@@ -165,7 +207,11 @@ fn ldconfig_lookup(lib: &str) -> Option<String> {
     let out = std::process::Command::new("ldconfig")
         .arg("-p")
         .output()
-        .or_else(|_| std::process::Command::new("/sbin/ldconfig").arg("-p").output())
+        .or_else(|_| {
+            std::process::Command::new("/sbin/ldconfig")
+                .arg("-p")
+                .output()
+        })
         .ok()?;
     if !out.status.success() {
         return None;

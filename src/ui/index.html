@@ -3,6 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <title>Emby Theater</title>
+    <!-- Warm DNS + the TCP connection to the client host while the ring is
+         filling, so the ~0.3 s navigation gate costs no extra network time.
+         Keep the origin in sync with EMBY_URL in code/lib.rs. -->
+    <link rel="preconnect" href="http://tv.emby.media" />
+    <link rel="dns-prefetch" href="http://tv.emby.media" />
     <style>
       /* Local splash shown while the webview fetches the remote Emby client:
          a circular progress ring with the percentage in the middle. */

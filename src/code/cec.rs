@@ -84,7 +84,11 @@ pub(crate) fn set_device(device: Option<String>) {
         changed
     };
     if changed {
-        if let Some(child) = cec_child().lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(child) = cec_child()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
             let _ = child.kill();
         }
     }
@@ -101,7 +105,11 @@ pub(crate) fn set_hdmi_port(port: Option<String>) {
         changed
     };
     if changed {
-        if let Some(child) = cec_child().lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(child) = cec_child()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
             let _ = child.kill();
         }
     }
@@ -252,10 +260,8 @@ pub(crate) fn reader_loop() {
                 let _ = stdin;
                 // Reap the child (dropping a Child does not wait, which would
                 // leave a zombie behind on every restart).
-                if let Some(mut child) = cec_child()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
+                if let Some(mut child) =
+                    cec_child().lock().unwrap_or_else(|e| e.into_inner()).take()
                 {
                     let _ = child.kill();
                     let _ = child.wait();
