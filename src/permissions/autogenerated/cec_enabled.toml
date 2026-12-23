@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cec-enabled"
+description = "Enables the cec_enabled command without any pre-configured scope."
+commands.allow = ["cec_enabled"]
+
+[[permission]]
+identifier = "deny-cec-enabled"
+description = "Denies the cec_enabled command without any pre-configured scope."
+commands.deny = ["cec_enabled"]

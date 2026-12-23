@@ -2,6 +2,12 @@
   <div class="scrollSlider flex-grow flex-direction-column padded-left padded-left-page padded-right padded-top-page padded-bottom-page settingsContainer">
     <form class="auto-center">
       <div class="selectContainer">
+        <select is="emby-select" class="cecEnabled" label="HDMI-CEC:">
+          <option value="true">Enabled</option>
+          <option value="false">Disabled</option>
+        </select>
+      </div>
+      <div class="selectContainer">
         <select is="emby-select" class="hdmiPort" label="HDMI port:">
           <option value="">Auto</option>
           <option>1</option>
@@ -21,6 +27,7 @@
           <option value="">Auto</option>
         </select>
       </div>
+      <div class="fieldDescription">Turn HDMI-CEC off to stop the app running its own CEC client, so another program on this machine (a TV-remote key mapper, say) can use the adapter. The port and adapter pickers below apply only while it is on.</div>
       <div class="fieldDescription">Select the HDMI input on your TV that this computer is connected to, so the TV remote's buttons reach the app over CEC. Leave on Auto to detect.</div>
       <div class="fieldDescription">On boards with one CEC adapter per HDMI port (e.g. Raspberry Pi 4), pick the adapter the TV is cabled to. Leave on Auto to probe.</div>
     </form>

@@ -53,6 +53,8 @@ fn main() {
             "cec_set_hdmi_port",
             "cec_devices",
             "cec_set_device",
+            "cec_enabled",
+            "cec_set_enabled",
         ]),
     ))
     .expect("failed to run tauri-build");

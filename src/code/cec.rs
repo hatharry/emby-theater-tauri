@@ -1,12 +1,14 @@
 //! HDMI-CEC support: runs `cec-client` (from cec-utils/libcec) as a playback
 //! device, queues the UI commands the TV forwards from its remote, and probes
-//! adapters for the settings page.
+//! adapters for the settings page. The reader can also be switched off there,
+//! which hands the adapter over to another CEC client (e.g. a TV-remote key
+//! mapper) running on the same machine.
 
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// CEC keypress queue: filled by the reader thread, drained by the page's
@@ -52,6 +54,22 @@ fn cec_command(code: u8) -> Option<&'static str> {
     })
 }
 
+/// Whether HDMI-CEC is on. Starts true (the historical behaviour) and is
+/// overwritten from the persisted setting before the reader thread starts, so
+/// a disabled setting never lets cec-client claim the adapter at launch.
+fn cec_enabled() -> &'static Mutex<bool> {
+    static ENABLED: OnceLock<Mutex<bool>> = OnceLock::new();
+    ENABLED.get_or_init(|| Mutex::new(true))
+}
+
+/// Paired with the `cec_enabled` mutex: notified whenever CEC is switched on or
+/// off, or the adapter/port changes, so the reader loop reacts at once instead
+/// of waiting out a park or its retry backoff.
+fn cec_wake() -> &'static Condvar {
+    static WAKE: OnceLock<Condvar> = OnceLock::new();
+    WAKE.get_or_init(Condvar::new)
+}
+
 /// The HDMI port (physical address first octet) the user selected on the
 /// plugin's settings page; None = auto.
 fn cec_hdmi_port() -> &'static Mutex<Option<String>> {
@@ -73,6 +91,47 @@ fn cec_device() -> &'static Mutex<Option<String>> {
     DEVICE.get_or_init(Default::default)
 }
 
+/// Whether HDMI-CEC is currently on, for the settings page.
+pub(crate) fn enabled() -> bool {
+    *cec_enabled().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Kill the running cec-client, if any; the reader loop reaps it once its
+/// stdout closes.
+fn kill_child() {
+    if let Some(child) = cec_child()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        let _ = child.kill();
+    }
+}
+
+/// Switch the native CEC reader on or off (the settings page's HDMI-CEC
+/// picker). Switching off kills cec-client, which frees the adapter for
+/// another CEC client, and drops the keypresses queued so far.
+pub(crate) fn set_enabled(on: bool) {
+    let mut g = cec_enabled().lock().unwrap_or_else(|e| e.into_inner());
+    if *g == on {
+        return;
+    }
+    *g = on;
+    if !on {
+        // Both run while holding the enabled lock, which reader_loop also holds
+        // across spawning and storing its child, so a disable landing mid-spawn
+        // kills that child instead of racing past it. Clearing the queue here
+        // (same enabled -> queue order as queue_key) leaves nothing to fire
+        // when CEC is switched back on.
+        cec_queue()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        kill_child();
+    }
+    cec_wake().notify_all();
+}
+
 /// Called by the CEC plugin settings page (and at startup) with the chosen
 /// adapter (""/None = auto). Restarts cec-client on change.
 pub(crate) fn set_device(device: Option<String>) {
@@ -84,13 +143,8 @@ pub(crate) fn set_device(device: Option<String>) {
         changed
     };
     if changed {
-        if let Some(child) = cec_child()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-        {
-            let _ = child.kill();
-        }
+        kill_child();
+        cec_wake().notify_all();
     }
 }
 
@@ -105,13 +159,8 @@ pub(crate) fn set_hdmi_port(port: Option<String>) {
         changed
     };
     if changed {
-        if let Some(child) = cec_child()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-        {
-            let _ = child.kill();
-        }
+        kill_child();
+        cec_wake().notify_all();
     }
 }
 
@@ -208,12 +257,47 @@ fn pick_cec_adapter() -> Option<String> {
         .find(|d| matches!(probe_cec_adapter(d), CecProbe::Connected))
 }
 
+/// Block until HDMI-CEC is switched on, so a disabled reader never holds the
+/// adapter. `set_enabled` notifies while it still owns the flag, so the park
+/// cannot miss a switch-on.
+fn wait_until_enabled() {
+    let mut g = cec_enabled().lock().unwrap_or_else(|e| e.into_inner());
+    while !*g {
+        g = cec_wake().wait(g).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Back off for `dur`, returning at once if HDMI-CEC was switched off (the
+/// caller parks next) or if a settings change wants a quicker retry.
+fn sleep_enabled(dur: Duration) {
+    let g = cec_enabled().lock().unwrap_or_else(|e| e.into_inner());
+    if *g {
+        let _ = cec_wake().wait_timeout(g, dur);
+    }
+}
+
+/// Queue a decoded keypress for the page plugin. Holds the enabled lock across
+/// the push (same enabled -> queue order as `set_enabled`), so a concurrent
+/// disable either clears the key after it lands or keeps it out entirely;
+/// nothing is left queued across a switch-off.
+fn queue_key(cmd: &str) {
+    let g = cec_enabled().lock().unwrap_or_else(|e| e.into_inner());
+    if *g {
+        cec_queue()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(cmd.to_string());
+    }
+}
+
 /// Run cec-client as a playback device and queue the UI commands the TV
 /// forwards from its remote. Restarts the client if it exits and retries
 /// periodically when no adapter is present, so plugging one in later works
-/// without relaunching.
+/// without relaunching. Parks while HDMI-CEC is switched off on the settings
+/// page, which leaves the adapter free for another CEC client.
 pub(crate) fn reader_loop() {
     loop {
+        wait_until_enabled();
         let port = cec_hdmi_port()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -240,20 +324,26 @@ pub(crate) fn reader_loop() {
             // Physical address N.0.0.0 = the TV's HDMI input N.
             builder.arg("-p").arg(p);
         }
+        // Take the enabled lock before spawning and keep it until the child is
+        // stored: a disable arriving in between then kills this child (see
+        // `set_enabled`) instead of killing the previous one and leaving this
+        // one holding the adapter until the next change.
+        let enabled = cec_enabled().lock().unwrap_or_else(|e| e.into_inner());
+        if !*enabled {
+            continue;
+        }
         match builder.spawn() {
             Ok(mut child) => {
                 let started = Instant::now();
                 let stdin = child.stdin.take();
                 let out = child.stdout.take();
                 *cec_child().lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                drop(enabled);
                 if let Some(out) = out {
                     for line in BufReader::new(out).lines() {
                         let Ok(line) = line else { break };
                         if let Some(cmd) = parse_cec_line(&line) {
-                            cec_queue()
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push_back(cmd.to_string());
+                            queue_key(cmd);
                         }
                     }
                 }
@@ -269,9 +359,12 @@ pub(crate) fn reader_loop() {
                 // Exited almost immediately: no adapter -> back off; otherwise
                 // (e.g. killed for a port change) restart quickly.
                 let backoff = started.elapsed() < Duration::from_secs(3);
-                std::thread::sleep(Duration::from_secs(if backoff { 30 } else { 2 }));
+                sleep_enabled(Duration::from_secs(if backoff { 30 } else { 2 }));
             }
-            Err(_) => std::thread::sleep(Duration::from_secs(30)),
+            Err(_) => {
+                drop(enabled);
+                sleep_enabled(Duration::from_secs(30));
+            }
         }
     }
 }
@@ -301,8 +394,101 @@ pub(crate) fn parse_cec_line(line: &str) -> Option<&'static str> {
     None
 }
 
-/// Drain queued CEC keypresses for the page plugin.
+/// Drain queued CEC keypresses for the page plugin. Nothing accumulates while
+/// HDMI-CEC is switched off — `queue_key` holds keys back and `set_enabled`
+/// clears the queue — so this needs no enabled check of its own.
 pub(crate) fn poll() -> Vec<String> {
     let mut q = cec_queue().lock().unwrap_or_else(|e| e.into_inner());
     q.drain(..).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cec_child, poll, queue_key, reader_loop, set_device, set_enabled, Duration};
+
+    /// Poll `check` every 50 ms for up to `millis`, returning whether it held.
+    fn within(millis: u64, mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..(millis / 50).max(1) {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// The setting exists so another CEC client can own the adapter, so
+    /// switching off has to release the running `cec-client` — not just stop
+    /// feeding keys. Drives the real reader loop against a stand-in
+    /// cec-client that logs its pid and then sleeps, holding the adapter.
+    #[test]
+    #[cfg(unix)]
+    fn switch_off_releases_the_adapter_and_the_keypresses() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("embytheater-cec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Every stand-in launch appends its pid here.
+        let log = dir.join("calls");
+        std::fs::write(&log, "").unwrap();
+        // `exec` so the logged pid is the one a kill() reaches, and no key
+        // lines: the queue is driven by hand below.
+        let fake = dir.join("cec-client");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\necho $$ >>'{}'\nexec sleep 60\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{}", dir.display(), path));
+        // Name an adapter so the loop never falls back to probing for one,
+        // which would launch extra stand-ins.
+        set_device(Some("/dev/cec-test".to_string()));
+        set_enabled(true);
+
+        let running = || cec_child().lock().unwrap().is_some();
+        let starts = || match std::fs::read_to_string(&log) {
+            Ok(txt) => txt.lines().count(),
+            Err(_) => 0,
+        };
+
+        std::thread::spawn(reader_loop);
+        assert!(
+            within(5_000, running),
+            "the reader never started cec-client"
+        );
+
+        // Off: the client dies, nothing is respawned, and keys arriving late are
+        // dropped instead of sitting in the queue to fire on the next switch-on.
+        set_enabled(false);
+        assert!(
+            within(5_000, || !running()),
+            "cec-client survived the switch-off"
+        );
+        queue_key("play");
+        assert!(poll().is_empty(), "a disabled reader must not queue keys");
+        assert!(
+            !within(1_000, running),
+            "cec-client was restarted while off"
+        );
+        assert_eq!(starts(), 1, "cec-client was started again while off");
+
+        // Back on: the parked reader wakes up and takes the adapter again.
+        set_enabled(true);
+        assert!(
+            within(5_000, || starts() == 2),
+            "the reader did not restart cec-client"
+        );
+        assert!(running(), "the restarted client is not tracked");
+        queue_key("play");
+        assert_eq!(poll(), ["play".to_string()], "keys must flow again");
+
+        set_enabled(false); // park the reader so no stand-in outlives the test
+        set_device(None);
+        std::env::set_var("PATH", path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -96,6 +96,28 @@ fn cec_set_hdmi_port(port: Option<String>) {
     cec::set_hdmi_port(port)
 }
 
+/// Whether the native HDMI-CEC reader is on, for the settings page.
+#[tauri::command]
+fn cec_enabled() -> bool {
+    cec::enabled()
+}
+
+/// Switch the native HDMI-CEC reader on or off. Persisted in the app config
+/// dir and applied before the reader thread starts, so switching it off also
+/// keeps cec-client off the adapter from the next launch: another CEC client
+/// (e.g. a TV-remote key mapper) can own it instead.
+#[tauri::command]
+fn cec_set_enabled(app: tauri::AppHandle, enabled: bool) {
+    if let Ok(dir) = app.path().app_config_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(
+            dir.join("cec.json"),
+            serde_json::json!({ "enabled": enabled }).to_string(),
+        );
+    }
+    cec::set_enabled(enabled);
+}
+
 /// Stable per-install device id, persisted in the app config directory.
 fn device_id(app: &tauri::AppHandle) -> String {
     if let Ok(dir) = app.path().app_config_dir() {
@@ -131,6 +153,21 @@ fn saved_layout_mode(app: &tauri::AppHandle) -> String {
         }
     }
     "normal".to_string()
+}
+
+/// Whether HDMI-CEC is enabled, persisted in the app config dir. Defaults to
+/// true: with no stored choice, the reader runs as it always has.
+fn saved_cec_enabled(app: &tauri::AppHandle) -> bool {
+    if let Ok(dir) = app.path().app_config_dir() {
+        if let Ok(txt) = fs::read_to_string(dir.join("cec.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(enabled) = v.get("enabled").and_then(|e| e.as_bool()) {
+                    return enabled;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Called by the init script on every page load with the client's persisted
@@ -189,7 +226,9 @@ pub fn run() {
             cec_poll,
             cec_set_hdmi_port,
             cec_devices,
-            cec_set_device
+            cec_set_device,
+            cec_enabled,
+            cec_set_enabled
         ])
         .register_uri_scheme_protocol("embyhost", |_ctx, req| {
             let (body, content_type) = response_for(req.uri().path());
@@ -210,6 +249,10 @@ pub fn run() {
                 .map(|h| h.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| "Emby Theater".to_string());
             let did = device_id(&handle);
+            // Apply the persisted CEC choice before the reader thread starts,
+            // so switching it off never lets cec-client grab the adapter at
+            // launch only to hand it over a few seconds later.
+            cec::set_enabled(saved_cec_enabled(&handle));
             std::thread::spawn(cec::reader_loop);
             // Start in the mode the user last chose in the client's settings
             // (view mode "TV" -> fullscreen, anything else -> normal window).
