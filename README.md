@@ -102,11 +102,11 @@ CAPS time instead.
 
 Setting the client's *View mode* to **TV** goes fullscreen and hides the cursor,
 since a remote drives that layout; the choice persists across launches.
-**Settings → Playback → HDMI-CEC** then has three pickers: **HDMI-CEC** turns
-this app's CEC support on or off, and while it is on, **HDMI port** (the TV
-input this machine is wired to, so the remote's buttons arrive) and **CEC
-adapter** (for boards with one adapter per port, e.g. Raspberry Pi 4) — both
-auto-detecting by default.
+**Settings → Playback → HDMI-CEC** then has a switch and two pickers: **Enable
+HDMI-CEC** turns this app's CEC support on or off, and while it is on, **HDMI
+port** (the TV input this machine is wired to, so the remote's buttons arrive)
+and **CEC adapter** (for boards with one adapter per port, e.g. Raspberry Pi 4)
+— both auto-detecting by default.
 
 Switch HDMI-CEC off if something else on the machine already drives the adapter,
 such as a CEC remote-key mapper: the app stops running its own `cec-client`, so

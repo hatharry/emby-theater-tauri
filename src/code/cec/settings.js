@@ -3,6 +3,7 @@ define([
   "modules/viewmanager/baseview.js",
   "modules/common/appsettings.js",
   "modules/emby-elements/emby-select/emby-select.js",
+  "modules/emby-elements/emby-toggle/emby-toggle.js",
   "modules/emby-elements/emby-scroller/emby-scroller.js",
 ], function (loading, BaseView, appSettings) {
   // alameda hands the raw ES-module namespace to the factory; unwrap defaults.
@@ -20,16 +21,16 @@ define([
     // makes the native value the only truth, and it arrives asynchronously:
     // __cecEnabled stays null until it does, and saveSettings will not write a
     // value it has not read (or that the user has not picked).
-    var enabledSel = view.querySelector(".cecEnabled");
-    enabledSel.value = "true";
+    var enabledInput = view.querySelector(".cecEnabled");
+    enabledInput.checked = true;
     view.__cecEnabled = null;
     view.__cecPicked = false;
     try {
       window.__TAURI_INTERNALS__.invoke("cec_enabled").then(
         function (enabled) {
-          view.__cecEnabled = enabled ? "true" : "false";
+          view.__cecEnabled = enabled;
           // Keep the user's pick if they beat the read to it.
-          if (!view.__cecPicked) enabledSel.value = view.__cecEnabled;
+          if (!view.__cecPicked) enabledInput.checked = enabled;
         },
         function () {}
       );
@@ -57,15 +58,13 @@ define([
     } catch (e) {}
   }
   function saveSettings(view) {
-    var enabledSel = view.querySelector(".cecEnabled");
-    var enabled = enabledSel.value === "false" ? "false" : "true";
+    var enabledInput = view.querySelector(".cecEnabled");
+    var enabled = enabledInput.checked;
     var known = view.__cecEnabled !== null || view.__cecPicked;
     if (enabled !== view.__cecEnabled && known) {
       view.__cecEnabled = enabled;
       try {
-        window.__TAURI_INTERNALS__.invoke("cec_set_enabled", {
-          enabled: enabled === "true",
-        });
+        window.__TAURI_INTERNALS__.invoke("cec_set_enabled", { enabled: enabled });
       } catch (e) {}
     }
     var port = view.querySelector(".hdmiPort").value;
